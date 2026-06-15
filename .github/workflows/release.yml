@@ -1,0 +1,123 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish, for example v0.1.0"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: true
+
+      - name: Test
+        run: go test ./...
+
+      - name: Build release archives
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+          fi
+          VERSION=${TAG_NAME#v}
+          COMMIT=$(git rev-parse --short HEAD)
+          DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          LDFLAGS="-s -w -X main.version=$VERSION -X main.commit=$COMMIT -X main.date=$DATE"
+
+          mkdir -p dist
+
+          build_archive() {
+            local os=$1
+            local arch=$2
+            local name="bkt-release-smoke-go_${VERSION}_${os}_${arch}.tar.gz"
+
+            GOOS=$os GOARCH=$arch CGO_ENABLED=0 go build -ldflags "$LDFLAGS" -o bkt-release-smoke-go .
+            tar -czf "dist/$name" bkt-release-smoke-go
+            rm bkt-release-smoke-go
+          }
+
+          build_archive darwin arm64
+          build_archive darwin amd64
+          build_archive linux arm64
+          build_archive linux amd64
+
+          sha256sum dist/*.tar.gz
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          files: dist/*.tar.gz
+          generate_release_notes: true
+
+      - name: Install bkt
+        run: |
+          set -euo pipefail
+          curl -fsSL https://registry.bkt.sh/adamstac/bkt-cli/install.sh | sh
+          "$HOME/.local/bin/bkt" version
+
+      - name: Publish to BKT
+        env:
+          BKT_API_TOKEN: ${{ secrets.BKT_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${BKT_API_TOKEN:?BKT_API_TOKEN secret is required}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+          fi
+          VERSION=${TAG_NAME#v}
+          BKT_BIN="$HOME/.local/bin/bkt"
+
+          tmp_home=$(mktemp -d)
+          trap 'rm -rf "$tmp_home"' EXIT
+          mkdir -p "$tmp_home/.config/bkt"
+          chmod 700 "$tmp_home" "$tmp_home/.config" "$tmp_home/.config/bkt"
+          umask 077
+          printf '{"access_token":"%s","refresh_token":""}\n' "$BKT_API_TOKEN" > "$tmp_home/.config/bkt/tokens-prod.json"
+
+          HOME="$tmp_home" BKT_TOKEN_STORAGE=file "$BKT_BIN" publish adamstac/bkt-release-smoke-go "$VERSION" \
+            --artifact "darwin/arm64=dist/bkt-release-smoke-go_${VERSION}_darwin_arm64.tar.gz" \
+            --artifact "darwin/amd64=dist/bkt-release-smoke-go_${VERSION}_darwin_amd64.tar.gz" \
+            --artifact "linux/arm64=dist/bkt-release-smoke-go_${VERSION}_linux_arm64.tar.gz" \
+            --artifact "linux/amd64=dist/bkt-release-smoke-go_${VERSION}_linux_amd64.tar.gz" \
+            --notes "Release $VERSION" \
+            --wait-timeout 10m \
+            --json
+
+      - name: Verify BKT install
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG_NAME="${{ inputs.tag }}"
+          else
+            TAG_NAME="${GITHUB_REF_NAME}"
+          fi
+          VERSION=${TAG_NAME#v}
+          BKT_BIN="$HOME/.local/bin/bkt"
+
+          tmp_home=$(mktemp -d)
+          trap 'rm -rf "$tmp_home"' EXIT
+          HOME="$tmp_home" BKT_TOKEN_STORAGE=file "$BKT_BIN" install "adamstac/bkt-release-smoke-go@$VERSION"
+          "$tmp_home/.local/bin/bkt-release-smoke-go" --version
