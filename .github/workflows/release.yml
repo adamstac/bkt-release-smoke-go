@@ -73,7 +73,7 @@ jobs:
       - name: Install bkt
         run: |
           set -euo pipefail
-          curl -fsSL https://registry.bkt.sh/adamstac/bkt-cli/install.sh | sh
+          curl -fsSL https://bkt.sh/adamstac/bkt-cli/install.sh | sh
           "$HOME/.local/bin/bkt" version
 
       - name: Publish to BKT
