@@ -74,6 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL https://bkt.sh/adamstac/bkt-cli/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
           "$HOME/.local/bin/bkt" version
 
       - name: Publish to BKT
@@ -90,21 +91,59 @@ jobs:
           VERSION=${TAG_NAME#v}
           BKT_BIN="$HOME/.local/bin/bkt"
 
-          tmp_home=$(mktemp -d)
-          trap 'rm -rf "$tmp_home"' EXIT
-          mkdir -p "$tmp_home/.config/bkt"
-          chmod 700 "$tmp_home" "$tmp_home/.config" "$tmp_home/.config/bkt"
-          umask 077
-          printf '{"access_token":"%s","refresh_token":""}\n' "$BKT_API_TOKEN" > "$tmp_home/.config/bkt/tokens-prod.json"
+          "$BKT_BIN" auth status
 
-          HOME="$tmp_home" BKT_TOKEN_STORAGE=file "$BKT_BIN" publish adamstac/bkt-release-smoke-go "$VERSION" \
-            --artifact "darwin/arm64=dist/bkt-release-smoke-go_${VERSION}_darwin_arm64.tar.gz" \
-            --artifact "darwin/amd64=dist/bkt-release-smoke-go_${VERSION}_darwin_amd64.tar.gz" \
-            --artifact "linux/arm64=dist/bkt-release-smoke-go_${VERSION}_linux_arm64.tar.gz" \
-            --artifact "linux/amd64=dist/bkt-release-smoke-go_${VERSION}_linux_amd64.tar.gz" \
-            --notes "Release $VERSION" \
-            --wait-timeout 10m \
-            --json
+          set +e
+          "$BKT_BIN" release exists adamstac/bkt-release-smoke-go "$VERSION" \
+            --platform darwin/amd64 \
+            --platform darwin/arm64 \
+            --platform linux/amd64 \
+            --platform linux/arm64 \
+            --json > release-exists.json
+          exists_status=$?
+          set -e
+
+          cat release-exists.json
+
+          should_publish=0
+          case "$exists_status" in
+            0)
+              echo "adamstac/bkt-release-smoke-go@$VERSION already exists with all required platforms."
+              ;;
+            1)
+              echo "adamstac/bkt-release-smoke-go@$VERSION is absent; publishing."
+              should_publish=1
+              ;;
+            2)
+              echo "adamstac/bkt-release-smoke-go@$VERSION is partially published; investigate before rerun." >&2
+              exit 1
+              ;;
+            4)
+              echo "BKT registry state is unknown; failing closed." >&2
+              exit 1
+              ;;
+            *)
+              echo "bkt release exists failed with status $exists_status." >&2
+              exit "$exists_status"
+              ;;
+          esac
+
+          if [ "$should_publish" = "1" ]; then
+            "$BKT_BIN" publish adamstac/bkt-release-smoke-go "$VERSION" \
+              --artifact "darwin/arm64=dist/bkt-release-smoke-go_${VERSION}_darwin_arm64.tar.gz" \
+              --artifact "darwin/amd64=dist/bkt-release-smoke-go_${VERSION}_darwin_amd64.tar.gz" \
+              --artifact "linux/arm64=dist/bkt-release-smoke-go_${VERSION}_linux_arm64.tar.gz" \
+              --artifact "linux/amd64=dist/bkt-release-smoke-go_${VERSION}_linux_amd64.tar.gz" \
+              --notes "Release $VERSION" \
+              --wait-timeout 10m \
+              --json
+          fi
+
+          "$BKT_BIN" release exists adamstac/bkt-release-smoke-go "$VERSION" \
+            --platform darwin/amd64 \
+            --platform darwin/arm64 \
+            --platform linux/amd64 \
+            --platform linux/arm64
 
       - name: Verify BKT install
         run: |
@@ -119,5 +158,5 @@ jobs:
 
           tmp_home=$(mktemp -d)
           trap 'rm -rf "$tmp_home"' EXIT
-          HOME="$tmp_home" BKT_TOKEN_STORAGE=file "$BKT_BIN" install "adamstac/bkt-release-smoke-go@$VERSION"
+          HOME="$tmp_home" "$BKT_BIN" install "adamstac/bkt-release-smoke-go@$VERSION"
           "$tmp_home/.local/bin/bkt-release-smoke-go" --version
